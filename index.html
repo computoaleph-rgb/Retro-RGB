@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Neon Siege: Air Assault</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+        body { background: #000; color: #fff; font-family: 'Press+Start+2P', cursive; display: flex; flex-direction: column; align-items: center; margin: 0; padding-top: 10px; overflow: hidden; user-select: none; }
+        #ui { width: 800px; background: #0a0a1a; border: 4px solid #f0f; padding: 15px; box-sizing: border-box; }
+        .stats { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 12px; }
+        .shop { display: flex; gap: 8px; justify-content: center; align-items: center; }
+        button { background: #000; color: #fff; border: 2px solid; padding: 8px; cursor: pointer; font-family: 'Press+Start+2P', cursive; font-size: 8px; transition: 0.2s; }
+        button:hover:not(:disabled) { transform: scale(1.05); background: #111; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; border-color: #555 !important; color: #555 !important; }
+        
+        .btn-s { border-color: #ffa500; color: #ffa500; } 
+        .btn-i { border-color: #0ff; color: #0ff; } 
+        .btn-b { border-color: #ff4757; color: #ff4757; } 
+        .btn-l { border-color: #f0f; color: #f0f; }
+        .btn-sn { border-color: #ff0; color: #ff0; } /* Nuevo: Sniper */
+        
+        .btn-heal { border-color: #0f0; color: #0f0; }
+        .btn-emp { border-color: #fff; background: #ff003c; color: #fff; font-size: 9px; box-shadow: 0 0 10px #ff003c; }
+        
+        #game-container { position: relative; width: 800px; height: 500px; border: 4px solid #0ff; margin-top: 5px; background: #000; }
+        #game-over { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.9); padding: 50px; border: 4px solid #f00; text-align: center; z-index: 100; color: #f00; }
+        #flash { position: absolute; top:0; left:0; width:100%; height:100%; background: white; opacity: 0; pointer-events: none; z-index: 50; transition: opacity 0.1s; }
+        
+        #start-wave-btn { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 20px; font-size: 16px; background: rgba(0, 255, 255, 0.2); border: 4px solid #0ff; color: #0ff; text-shadow: 0 0 10px #0ff; cursor: pointer; z-index: 40; backdrop-filter: blur(2px); }
+        #start-wave-btn:hover { background: rgba(0, 255, 255, 0.4); transform: translate(-50%, -50%) scale(1.1); }
+        #wave-info { position: absolute; top: 10px; right: 10px; color: #fff; font-size: 10px; text-shadow: 0 0 5px #fff; z-index: 30; }
+        #controls-info { position: absolute; bottom: 10px; left: 10px; color: #fff; font-size: 8px; opacity: 0.7; }
+    </style>
+</head>
+<body oncontextmenu="return false;"> <div id="ui">
+        <div class="stats">
+            <div style="color:#ff003c">CORE: <span id="base-hp">1000</span></div>
+            <div style="color:#0f0">ORO: <span id="gold">500</span></div>
+            <div style="color:#0ff">ESTADO: <span id="game-state">PREPARACIÓN</span></div>
+        </div>
+        <div class="shop">
+            <button class="btn-s" onclick="buyUnit('soldier')">SOLDADO(100)</button>
+            <button class="btn-i" onclick="buyUnit('ice')">CRIO(150)</button>
+            <button class="btn-b" onclick="buyUnit('bomb')">BOMBA(250)</button>
+            <button class="btn-l" onclick="buyUnit('laser')">LÁSER(300)</button>
+            <button class="btn-sn" onclick="buyUnit('sniper')">SNIPER(450)</button>
+            <button class="btn-heal" onclick="healBase()">REPARAR(150)</button>
+            <button id="emp-btn" class="btn-emp" onclick="triggerEMP()" disabled>⚡ EMP (400)</button>
+        </div>
+    </div>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="800" height="500"></canvas>
+        <div id="flash"></div>
+        <button id="start-wave-btn" onclick="startWave()">INICIAR OLEADA 1</button>
+        <div id="wave-info"></div>
+        <div id="controls-info">CLIC IZQ: Mover/Fusionar | CLIC DER: Vender (50%)</div>
+        <div id="game-over">SISTEMA COLAPSADO<br><br><span style="font-size:10px; color:#fff">PRESIONA F5 PARA REINICIAR</span></div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const path = [{x:0, y:80}, {x:650, y:80}, {x:650, y:250}, {x:150, y:250}, {x:150, y:420}, {x:800, y:420}];
+    const corePos = {x: 800, y: 420};
+    
+    let state = 'BUILD', gold = 500, wave = 1, baseHp = 1000, maxBaseHp = 1000;
+    let gameOver = false, frame = 0, enemiesToSpawn = 0, spawnCooldown = 0;
+    let enemies = [], towers = [], bullets = [], explosions = [], selected = null;
+
+    class Enemy {
+        constructor(isBoss = false) {
+            this.wp = 1;
+            this.isBoss = isBoss;
+            this.isFlying = !isBoss && wave > 3 && Math.random() > 0.8; // 20% voladores después de la ol 3
+            
+            if (this.isFlying) {
+                // Los drones salen desde arriba o la izquierda y van directo al núcleo
+                this.x = Math.random() > 0.5 ? 0 : Math.random() * 400;
+                this.y = this.x === 0 ? Math.random() * 200 : 0;
+                this.type = 'drone';
+                this.maxHp = 20 + (wave * 8); 
+                this.speed = 0.8 + (wave * 0.03); // Lentos pero directos
+                this.size = 16;
+                this.reward = 25;
+                this.color = "#fff"; // Blanco
+            } else if (this.isBoss) {
+                this.x = -20; this.y = 80;
+                this.type = 'boss';
+                this.maxHp = 300 + (wave * 90);
+                this.speed = 0.6 + (wave * 0.02);
+                this.size = 30;
+                this.reward = 150 + (wave * 10);
+                this.color = "#9b59b6"; 
+            } else {
+                this.x = -20; this.y = 80;
+                this.type = (wave > 3 && Math.random() > 0.7) ? 'fast' : 'normal';
+                this.maxHp = (this.type === 'fast' ? 25 : 55) + (wave * 15);
+                this.speed = (this.type === 'fast' ? 2.0 : 1.0) + (wave * 0.05);
+                this.size = 20;
+                this.reward = 15;
+                this.color = this.type === 'fast' ? "#ff0" : "#f00";
+            }
+            
+            this.hp = this.maxHp;
+            this.slow = 0; this.stun = 0;
+        }
+        
+        update() {
+            if (this.stun > 0) { this.stun--; return; }
+            let s = this.slow > 0 ? this.speed * 0.4 : this.speed;
+            if (this.slow > 0) this.slow--;
+            
+            let target = this.isFlying ? corePos : path[this.wp];
+            if (!target) return;
+            
+            let dx = target.x - this.x; let dy = target.y - this.y;
+            let d = Math.hypot(dx, dy);
+            
+            if (d < s) { 
+                if (this.isFlying) {
+                    baseHp -= 150; this.hp = 0; // Voladores duelen
+                } else {
+                    this.wp++; 
+                    if (this.wp >= path.length) { baseHp -= this.isBoss ? 300 : 50; this.hp = 0; } 
+                }
+            } else { 
+                this.x += (dx/d)*s; this.y += (dy/d)*s; 
+            }
+        }
+        
+        draw() {
+            let drawColor = this.stun > 0 ? "#fff" : (this.slow > 0 ? "#0ff" : this.color); 
+            ctx.shadowBlur = this.isBoss ? 20 : (this.isFlying ? 15 : 10); 
+            ctx.shadowColor = drawColor;
+            
+            if (this.isFlying) {
+                // Dibujar forma de rombo para drones
+                ctx.fillStyle = drawColor;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - this.size);
+                ctx.lineTo(this.x + this.size/1.5, this.y);
+                ctx.lineTo(this.x, this.y + this.size);
+                ctx.lineTo(this.x - this.size/1.5, this.y);
+                ctx.fill();
+            } else {
+                ctx.fillStyle = drawColor;
+                let offset = this.size / 2;
+                ctx.fillRect(this.x - offset, this.y - offset, this.size, this.size);
+            }
+            
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = "#333"; ctx.fillRect(this.x - 12, this.y - (this.size/2) - 8, 24, 4);
+            ctx.fillStyle = "#0f0"; ctx.fillRect(this.x - 12, this.y - (this.size/2) - 8, 24 * (Math.max(0, this.hp)/this.maxHp), 4);
+        }
+    }
+
+    class Tower {
+        constructor(x, y, type) { this.x = x; this.y = y; this.type = type; this.lvl = 1; this.cd = 0; this.init(); }
+        init() {
+            if(this.type==='soldier'){ this.c="#ffa500"; this.r=140; this.mcd=20/this.lvl; this.dmg=15*this.lvl; this.cost=100; }
+            if(this.type==='ice'){ this.c="#0ff"; this.r=120; this.mcd=30/this.lvl; this.dmg=5*this.lvl; this.cost=150; }
+            if(this.type==='bomb'){ this.c="#ff4757"; this.r=130; this.mcd=60/this.lvl; this.dmg=35*this.lvl; this.cost=250; }
+            if(this.type==='laser'){ this.c="#f0f"; this.r=180; this.mcd=40/this.lvl; this.dmg=15*this.lvl; this.cost=300; }
+            if(this.type==='sniper'){ this.c="#ff0"; this.r=600; this.mcd=90/this.lvl; this.dmg=100*this.lvl; this.cost=450; } // Global, lento, letal
+        }
+        draw() {
+            ctx.shadowBlur = 15; ctx.shadowColor = this.c;
+            ctx.fillStyle = this.c; 
+            
+            if(this.type === 'sniper') {
+                ctx.beginPath(); ctx.arc(this.x, this.y, 14, 0, Math.PI*2); ctx.fill(); // Francotirador es redondo
+            } else {
+                ctx.fillRect(this.x-15, this.y-15, 30, 30);
+            }
+            
+            ctx.shadowBlur = 0; ctx.fillStyle="#000"; ctx.font="10px Arial"; ctx.fillText(this.lvl, this.x-3, this.y+4);
+            
+            if (selected === this) {
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
+                ctx.fillStyle = "rgba(255,255,255,0.05)"; ctx.fill();
+                ctx.strokeStyle = this.c; ctx.stroke();
+            }
+        }
+    }
+
+    class Bullet {
+        constructor(x, y, target, t) {
+            this.x = x; this.y = y; this.target = target; this.t = t;
+            let speed = t.type === 'sniper' ? 25 : (t.type === 'bomb' ? 6 : 14); // Sniper bala ultra rápida
+            if (t.type === 'bomb') { this.destX = target.x; this.destY = target.y; }
+            else { this.destX = target.x; this.destY = target.y; } // Temporal
+            
+            let d = Math.hypot(this.destX-x, this.destY-y);
+            this.vx = ((this.destX-x)/d)*speed; this.vy = ((this.destY-y)/d)*speed;
+            this.active = true;
+        }
+        update() {
+            if (!this.active) return;
+            
+            if (this.t.type === 'laser') {
+                enemies.forEach(e => { if (Math.hypot(e.x - this.x, e.y - this.y) < 25) e.hp -= this.t.dmg; });
+            } else if (this.t.type === 'bomb') {
+                if (Math.hypot(this.destX - this.x, this.destY - this.y) < 15) {
+                    explosions.push({x: this.x, y: this.y, r: 0, maxR: 55, alpha: 1});
+                    enemies.forEach(e => { if (Math.hypot(e.x - this.x, e.y - this.y) < 55) e.hp -= this.t.dmg; });
+                    this.active = false;
+                }
+            } else {
+                // Tracking homing básico para sniper y normal
+                if(this.target && this.target.hp > 0 && this.t.type !== 'laser') {
+                   let d = Math.hypot(this.target.x-this.x, this.target.y-this.y);
+                   let speed = Math.hypot(this.vx, this.vy);
+                   this.vx = ((this.target.x-this.x)/d)*speed;
+                   this.vy = ((this.target.y-this.y)/d)*speed;
+                }
+
+                if (this.target && Math.hypot(this.target.x - this.x, this.target.y - this.y) < 20) {
+                    this.target.hp -= this.t.dmg;
+                    if (this.t.type === 'ice') this.target.slow = 90; 
+                    this.active = false;
+                }
+            }
+            this.x += this.vx; this.y += this.vy;
+            if (this.x<0 || this.x>800 || this.y<0 || this.y>500) this.active = false;
+        }
+        draw() {
+            if (!this.active) return;
+            ctx.shadowBlur = 10; ctx.shadowColor = this.t.c;
+            ctx.fillStyle = this.t.type === 'laser' ? "#fff" : this.t.c;
+            
+            if (this.t.type === 'sniper') {
+                // Dejar rastro visual
+                ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.x - this.vx*2, this.y - this.vy*2);
+                ctx.strokeStyle = "#ff0"; ctx.lineWidth = 3; ctx.stroke();
+            } else {
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.t.type === 'laser' ? 6 : (this.t.type === 'bomb' ? 5 : 4), 0, 7); ctx.fill();
+            }
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    function buyUnit(t) {
+        let p = t === 'soldier' ? 100 : t === 'ice' ? 150 : t === 'bomb' ? 250 : t === 'laser' ? 300 : 450;
+        if (gold >= p) { gold -= p; towers.push(new Tower(400 + Math.random()*50, 250 + Math.random()*50, t)); }
+    }
+
+    function healBase() { if (gold >= 150 && baseHp < maxBaseHp) { gold -= 150; baseHp = Math.min(maxBaseHp, baseHp + 250); } }
+
+    function triggerEMP() {
+        if (gold >= 400 && state === 'PLAY') {
+            gold -= 400; flashEl.style.opacity = 1; setTimeout(() => { flashEl.style.opacity = 0; }, 150);
+            enemies.forEach(e => { e.stun = 180; e.hp -= (e.maxHp * 0.15); });
+        }
+    }
+
+    function startWave() {
+        if (state === 'BUILD') {
+            state = 'PLAY'; document.getElementById('game-state').innerText = "DEFENDIENDO"; document.getElementById('game-state').style.color = "#ff003c";
+            document.getElementById('start-wave-btn').style.display = 'none'; document.getElementById('emp-btn').disabled = false;
+            enemiesToSpawn = 10 + (wave * 4); spawnCooldown = 0;
+            if (wave % 5 === 0) enemiesToSpawn++; 
+        }
+    }
+
+    // Interacción del Ratón (Incluye Venta)
+    canvas.addEventListener('mousedown', e => {
+        let r = canvas.getBoundingClientRect(); let mx = e.clientX - r.left, my = e.clientY - r.top;
+        let clickedTower = towers.find(t => Math.hypot(t.x - mx, t.y - my) < 20);
+        
+        if (e.button === 2 && clickedTower) { // Clic Derecho -> Vender
+            let refund = Math.floor((clickedTower.cost * clickedTower.lvl) * 0.5);
+            gold += refund;
+            towers = towers.filter(t => t !== clickedTower);
+            selected = null;
+            // Efecto visual rápido de oro
+            explosions.push({x: clickedTower.x, y: clickedTower.y, r: 0, maxR: 20, alpha: 1, c: '#0f0'});
+        } else if (e.button === 0) { // Clic Izquierdo -> Seleccionar/Mover
+            selected = clickedTower;
+        }
+    });
+
+    canvas.addEventListener('mousemove', e => {
+        if (selected) { let r = canvas.getBoundingClientRect(); selected.x = e.clientX - r.left; selected.y = e.clientY - r.top; }
+    });
+
+    canvas.addEventListener('mouseup', e => {
+        if (selected && e.button === 0) {
+            let target = towers.find(t => t !== selected && t.type === selected.type && t.lvl === selected.lvl && Math.hypot(t.x-selected.x, t.y-selected.y) < 30);
+            if (target) { target.lvl++; target.init(); towers = towers.filter(t => t !== selected); }
+            selected = null;
+        }
+    });
+
+    function loop() {
+        if (gameOver || baseHp <= 0) { document.getElementById('game-over').style.display="block"; return; }
+        ctx.fillStyle = "#000"; ctx.fillRect(0,0,800,500);
+        
+        ctx.strokeStyle = "#111"; for(let i=0;i<800;i+=40){ctx.strokeRect(i,0,1,500); ctx.strokeRect(0,i,800,1);}
+        ctx.strokeStyle = "#1a1a2e"; ctx.lineWidth = 40; ctx.lineJoin = 'round';
+        ctx.beginPath(); ctx.moveTo(path[0].x,path[0].y); path.forEach(p=>ctx.lineTo(p.x,p.y)); ctx.stroke();
+        
+        ctx.fillStyle = "#ff003c"; ctx.fillRect(corePos.x-25, corePos.y-25, 50, 50);
+
+        frame++;
+
+        if (state === 'PLAY') {
+            document.getElementById('wave-info').innerText = `ENEMIGOS RESTANTES: ${enemiesToSpawn + enemies.length}`;
+            if (enemiesToSpawn > 0) {
+                spawnCooldown--;
+                if (spawnCooldown <= 0) {
+                    enemies.push(new Enemy(wave % 5 === 0 && enemiesToSpawn === 1));
+                    enemiesToSpawn--;
+                    spawnCooldown = Math.max(25, 80 - (wave * 3)); 
+                }
+            }
+            if (enemiesToSpawn === 0 && enemies.length === 0) {
+                state = 'BUILD'; document.getElementById('game-state').innerText = "PREPARACIÓN"; document.getElementById('game-state').style.color = "#0ff";
+                document.getElementById('start-wave-btn').style.display = 'block'; document.getElementById('start-wave-btn').innerText = `INICIAR OLEADA ${wave + 1}`;
+                document.getElementById('emp-btn').disabled = true; bullets = []; gold += 100 + (wave * 30); wave++;
+            }
+        } else { document.getElementById('wave-info').innerText = `PREPARA TUS DEFENSAS`; }
+
+        explosions = explosions.filter(exp => {
+            ctx.beginPath(); ctx.arc(exp.x, exp.y, exp.r, 0, 7);
+            ctx.fillStyle = exp.c ? `rgba(0, 255, 0, ${exp.alpha})` : `rgba(255, 71, 87, ${exp.alpha})`; ctx.fill();
+            exp.r += 4; exp.alpha -= 0.05; return exp.alpha > 0;
+        });
+
+        enemies.forEach((e, i) => { 
+            e.update(); e.draw(); 
+            if (e.hp <= 0) { if((e.isFlying && e.x < 800) || (!e.isFlying && e.wp < path.length)) gold += e.reward; enemies.splice(i, 1); } 
+        });
+        
+        towers.forEach(t => { 
+            t.draw(); 
+            if (state === 'PLAY') {
+                if (t.cd > 0) t.cd--;
+                else {
+                    let target = null; let minDist = t.r;
+                    
+                    // Lógica de Prioridad para Sniper (Boss -> Drones -> Normales)
+                    if (t.type === 'sniper') {
+                        let bosses = enemies.filter(e => e.isBoss && Math.hypot(e.x - t.x, e.y - t.y) < t.r);
+                        let drones = enemies.filter(e => e.isFlying && Math.hypot(e.x - t.x, e.y - t.y) < t.r);
+                        if (bosses.length > 0) target = bosses[0];
+                        else if (drones.length > 0) target = drones[0];
+                    }
+                    
+                    // Si no es sniper o no encontró prioritarios, busca el más cercano
+                    if (!target) {
+                        enemies.forEach(e => {
+                            let d = Math.hypot(e.x - t.x, e.y - t.y);
+                            if (d < minDist) { minDist = d; target = e; }
+                        });
+                    }
+                    
+                    if (target) { bullets.push(new Bullet(t.x, t.y, target, t)); t.cd = t.mcd; }
+                }
+            }
+        });
+        
+        if (state === 'PLAY') bullets = bullets.filter(b => { b.update(); b.draw(); return b.active; });
+
+        document.getElementById('gold').innerText = Math.floor(gold);
+        document.getElementById('base-hp').innerText = Math.max(0, baseHp);
+        requestAnimationFrame(loop);
+    }
+    loop();
+</script>
+</body>
+</html>
